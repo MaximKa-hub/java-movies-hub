@@ -127,8 +127,8 @@ public class MoviesApiTest {
                 .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
                 .build();
 
-        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.
-                ofString(StandardCharsets.UTF_8));
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers
+                .ofString(StandardCharsets.UTF_8));
 
         //тесты POST с пустым полем title
         assertEquals(422, response.statusCode(), "/POST должен вернуть статус 422");
@@ -152,12 +152,11 @@ public class MoviesApiTest {
                 .uri(URI.create(baseUrl + "/movies"))
                 .timeout(Duration.ofSeconds(2))
                 .header("Content-Type", "application/json; charset=UTF-8")
-                .POST(HttpRequest.BodyPublishers.ofString(jsonObj.toString()
-                        , StandardCharsets.UTF_8))
+                .POST(HttpRequest.BodyPublishers.ofString(jsonObj.toString(), StandardCharsets.UTF_8))
                 .build();
 
-        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.
-                ofString(StandardCharsets.UTF_8));
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers
+                        .ofString(StandardCharsets.UTF_8));
         //Тест на ограничение количества символов в title
         assertEquals(422, response.statusCode(),
                 "Название более 100 сомволов должно быть отклонено");
