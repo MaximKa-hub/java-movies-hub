@@ -1,16 +1,18 @@
 package ru.practicum.moviehub.http;
 
-import com.google.gson.Gson;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonSyntaxException;
+import com.google.gson.*;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
 import com.sun.net.httpserver.HttpExchange;
 import ru.practicum.moviehub.api.ErrorResponse;
 import ru.practicum.moviehub.model.Movie;
 import ru.practicum.moviehub.store.MoviesStore;
 
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.time.Year;
+import java.util.ArrayList;
 import java.util.List;
 
 public class MoviesHandler extends BaseHttpHandler {
@@ -28,37 +30,44 @@ public class MoviesHandler extends BaseHttpHandler {
             String method = ex.getRequestMethod();
             String path = ex.getRequestURI().getPath();
 
-            if ("GET".equals(method)) {
-
-                if ("/movies".equals(path)) {
+            if ("/movies".equals(path)) {
+                if ("GET".equals(method)) {
                     getMovies(ex);
-
-                } else if (path.startsWith("/movies/")) {
-                    String idText = path.substring("/movies/".length());
-                    getMovieById(ex, idText);
-
+                } else if ("POST".equals(method)) {
+                    createMovie(ex);
                 } else {
-                    ex.sendResponseHeaders(404, -1);
+                    sendMethodNotAllowed(ex, "GET, POST");
                 }
-
-            } else if ("POST".equals(method)) {
-                createMovie(ex);
-
-            } else if ("DELETE".equals(method) && path.startsWith("/movies/")) {
-                String idText = path.substring("/movies/".length());
-                deleteMovieById(ex, idText);
-
-            } else {
-                ex.getResponseHeaders().set("Allow", "GET, POST");
-                sendError(ex, 405, "Метод не поддерживается");
+                return;
             }
+
+            String itemPrefix = "/movies/";
+            if (path.startsWith(itemPrefix)) {
+                String idText = path.substring(itemPrefix.length());
+
+                if (!idText.isEmpty() && !idText.contains("/")) {
+                    if ("GET".equals(method)) {
+                        getMovieById(ex, idText);
+                    } else if ("DELETE".equals(method)) {
+                        deleteMovieById(ex, idText);
+                    } else {
+                        sendMethodNotAllowed(ex, "GET, DELETE");
+                    }
+                    return;
+                }
+            }
+            sendError(ex, 404, "Метод не найден");
         } finally {
             ex.close();
         }
     }
 
+    private void sendMethodNotAllowed(HttpExchange ex, String allowedMethods) throws IOException {
+        ex.getResponseHeaders().set("Allow", allowedMethods);
+        sendError(ex, 405, "Метод не поддерживается");
+    }
+
     public void createMovie(HttpExchange ex) throws IOException {
-        int maxYear = Year.now().getValue();
         String contentType = ex.getRequestHeaders().getFirst("Content-Type");
 
         if (contentType == null
@@ -69,32 +78,62 @@ public class MoviesHandler extends BaseHttpHandler {
         }
 
         String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-        JsonObject jsonObj;
-
-        try {
-            jsonObj = gson.fromJson(body, JsonObject.class);
-        } catch (JsonSyntaxException e) {
-            sendError(ex, 400, "Некоректный Json", List.of("Не удалось разобрать запрос"));
+        JsonElement element;
+        try (JsonReader reader = new JsonReader(new StringReader(body))) {
+            element = gson.getAdapter(JsonElement.class).read(reader);
+            if (reader.peek() != JsonToken.END_DOCUMENT) {
+                sendError(ex, 400, "Некорректный JSON");
+                return;
+            }
+        } catch (IOException | IllegalStateException e) {
+            sendError(ex, 400, "Некорректный JSON");
             return;
         }
 
-        String title = jsonObj.get("title").getAsString();
-
-        if (title.isBlank()) {
-            sendError(ex, 422, "Ошибка валидации", List.of("Название не должно быть пустым!"));
-            return;
-        }
-
-        if (title.codePointCount(0, title.length()) > 100) {
+        if (element == null || !element.isJsonObject()) {
             sendError(ex, 422, "Ошибка валидации",
-                    List.of("Название должно содержать не более 100 символов"));
+                    List.of("Ожидается JSON-объект с полями title и year"));
             return;
         }
 
-        int year = jsonObj.get("year").getAsInt();
-        if (year < 1888 || year > maxYear) {
-            sendError(ex, 422, "Ошибка валидации",
-                    List.of("Год должен быть от 1888 до " + maxYear + " включительно"));
+        JsonObject jsonObj = element.getAsJsonObject();
+        List<String> details = new ArrayList<>();
+
+        JsonElement titleField = jsonObj.get("title");
+        String title = null;
+
+        if (titleField == null || !titleField.isJsonPrimitive()
+                || !titleField.getAsJsonPrimitive().isString()) {
+            details.add("Поле title обязательно и должно быть строкой");
+        } else {
+            title = titleField.getAsString();
+            if (title.isBlank()) {
+                details.add("Название не должно быть пустым");
+            } else if (title.codePointCount(0, title.length()) > 100) {
+                details.add("Название должно содержать не более 100 символов");
+            }
+        }
+
+        JsonElement yearField = jsonObj.get("year");
+        int maxYear = Year.now().getValue() + 1;
+        int year = 0;
+
+        if (yearField == null || !yearField.isJsonPrimitive() || !yearField.getAsJsonPrimitive().isNumber()) {
+            details.add("Поле year необходимо и обязательно должно быть числом");
+        } else {
+            try {
+                year = Integer.parseInt(yearField.getAsString());
+
+                if (year < 1888 || year > maxYear) {
+                    details.add("Год должен быть от 1888 до " + maxYear + " включительно");
+                }
+            } catch (NumberFormatException e) {
+                details.add("Поле year должно быть целым числом в допустимом диапазоне");
+            }
+        }
+
+        if (!details.isEmpty()) {
+            sendError(ex, 422, "Ошибка валидации", details);
             return;
         }
 
@@ -146,6 +185,7 @@ public class MoviesHandler extends BaseHttpHandler {
 
         if (!query.matches("year=[0-9]{4}")) {
             sendError(ex, 400, "Некоректный параметр запроса: year");
+            return;
         }
 
         int year = Integer.parseInt(query.substring("year=".length()));
